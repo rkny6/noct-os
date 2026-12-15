@@ -3,10 +3,10 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import type { Character, Settings } from '../lib/types'
 import { clearAll } from '../lib/storage'
 import { downloadBackup, readBackupFile, restoreBackup, summarizeBackup } from '../lib/backup'
-import { getConfig, saveConfig, testConfig, getMails, saveMailSettings, getPulse, savePulseSettings, pokePulse, getAgent, getMemory, deleteMemoryFact, deleteMemoryLoop, deleteMemoryCard, setMemoryCardEnabled, wipeMemory, importCharacterCard, getCharacterCard, getWorldbook, saveWorldEntry, deleteWorldEntry, getActionLog, getLlmDebug } from '../lib/api'
+import { getConfig, saveConfig, testConfig, getMails, saveMailSettings, getPulse, savePulseSettings, pokePulse, getAgent, getMemory, deleteMemoryFact, deleteMemoryLoop, deleteMemoryCard, setMemoryCardEnabled, wipeMemory, importCharacterCard, getCharacterCard, getWorldbook, saveWorldEntry, deleteWorldEntry, getActionLog, getLlmDebug, synthesizeSpeech, getWeather } from '../lib/api'
 import type { ActionLogEntry, LlmDebugSnapshot } from '../lib/api'
 import type { AgentSnapshot } from '../lib/api'
-import type { PublicConfig, MailSettings, PulseSettings, MemorySnapshot, WorldEntry, ApiFormat } from '../lib/api'
+import type { PublicConfig, MailSettings, PulseSettings, MemorySnapshot, WorldEntry, ApiFormat, TtsProvider } from '../lib/api'
 import { enablePush, disablePush, notificationPermission, pushSupported } from '../lib/push'
 import { AppBackButton } from '../components/AppBackButton'
 
@@ -269,10 +269,20 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
   const [apiFormat, setApiFormat] = useState<ApiFormat>('openai')
+  const [ttsProvider, setTtsProvider] = useState<TtsProvider>('elevenlabs')
+  const [ttsVoice, setTtsVoice] = useState('')
+  const [ttsApiKey, setTtsApiKey] = useState('')
+  const [voiceStatus, setVoiceStatus] = useState<Status>(null)
+  const [voiceBusy, setVoiceBusy] = useState(false)
   const [status, setStatus] = useState<Status>(null)
 
   const [mailSettings, setMailSettings] = useState<MailSettings | null>(null)
   const [mailStatus, setMailStatus] = useState<Status>(null)
+
+  // ---- 天气 ----
+  const [weatherCity, setWeatherCity] = useState('')
+  const [weatherStatus, setWeatherStatus] = useState<Status>(null)
+  const [weatherBusy, setWeatherBusy] = useState(false)
 
   const [pulse, setPulse] = useState<PulseSettings | null>(null)
   const [pulseStatus, setPulseStatus] = useState<Status>(null)
@@ -548,6 +558,9 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
       setBaseUrl(cfg.baseUrl)
       setModel(cfg.model)
       setApiFormat(cfg.apiFormat ?? 'openai')
+      setTtsProvider(cfg.ttsProvider ?? 'elevenlabs')
+      setTtsVoice(cfg.ttsVoice ?? '')
+      setWeatherCity(cfg.weatherCity ?? '')
     } catch (e) {
       setStatus({ kind: 'err', text: `读取服务端配置失败：${e instanceof Error ? e.message : '未知错误'}` })
     }
@@ -636,6 +649,10 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
     apiKey: apiKey.trim(),
     model: model.trim(),
     apiFormat,
+    ttsProvider,
+    ttsVoice: ttsVoice.trim(),
+    ttsApiKey: ttsApiKey.trim(),
+    weatherCity: weatherCity.trim(),
   })
 
   const onTest = async () => {
@@ -654,14 +671,70 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
       const cfg = await saveConfig(draft())
       setServerConfig(cfg)
       setApiKey('')
+      setTtsApiKey('')
       setStatus({ kind: 'ok', text: '已保存到服务端' })
     } catch (e) {
       setStatus({ kind: 'err', text: `保存失败：${e instanceof Error ? e.message : '未知错误'}` })
     }
   }
 
-  const activePageTitle = SETTINGS_PAGES.find((page) => page.id === activePage)?.title ?? '设置'
+  /** 天气：先存城市，再拉一次，把真实温度显示出来，确认接口通了 */
+  const onTestWeather = async () => {
+    setWeatherBusy(true)
+    setWeatherStatus({ kind: 'busy', text: '正在查询…' })
+    try {
+      const cfg = await saveConfig({ weatherCity: weatherCity.trim() })
+      setServerConfig(cfg)
+      if (!weatherCity.trim()) {
+        setWeatherStatus({ kind: 'ok', text: '城市留空，天气功能已关闭。' })
+        return
+      }
+      const res = await getWeather()
+      if (!res.weather) {
+        setWeatherStatus({ kind: 'err', text: res.error ?? '没拿到天气' })
+        return
+      }
+      const w = res.weather
+      const rain = w.precipitationChance === null ? '' : `，降水概率 ${w.precipitationChance}%`
+      setWeatherStatus({
+        kind: 'ok',
+        text: `${w.place.name}：${w.text} ${w.temperature.toFixed(1)}°C（体感 ${w.apparent.toFixed(1)}°C），今日 ${w.low.toFixed(0)}–${w.high.toFixed(0)}°C${rain}`,
+      })
+    } catch (e) {
+      setWeatherStatus({ kind: 'err', text: `查询失败：${e instanceof Error ? e.message : '未知错误'}` })
+    } finally {
+      setWeatherBusy(false)
+    }
+  }
 
+  /**
+   * 试听：先保存当前表单（否则改了音色没保存，试听还是旧声音），
+   * 再让服务端合成一句，直接播出来。
+   */
+  const onPreviewVoice = async () => {
+    setVoiceBusy(true)
+    setVoiceStatus({ kind: 'busy', text: '正在合成…' })
+    let url: string | null = null
+    try {
+      const cfg = await saveConfig(draft())
+      setServerConfig(cfg)
+      setApiKey('')
+      setTtsApiKey('')
+      url = await synthesizeSpeech('今天有点冷，记得多穿一件。')
+      const audio = new Audio(url)
+      audio.onended = () => URL.revokeObjectURL(url!)
+      audio.onerror = () => URL.revokeObjectURL(url!)
+      await audio.play()
+      setVoiceStatus({ kind: 'ok', text: '播放中' })
+    } catch (e) {
+      if (url) URL.revokeObjectURL(url)
+      setVoiceStatus({ kind: 'err', text: `试听失败：${e instanceof Error ? e.message : '未知错误'}` })
+    } finally {
+      setVoiceBusy(false)
+    }
+  }
+
+  const activePageTitle = SETTINGS_PAGES.find((page) => page.id === activePage)?.title ?? '设置'
   return (
     <div className="app-body settings-app">
       <div className="app-toolbar">
@@ -881,6 +954,85 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
         {status && <p className={`config-status config-status-${status.kind}`}>{status.text}</p>}
       </div>
 
+      <div className="settings-group" hidden={activePage !== 'conversation'}>
+        <p className="settings-group-title">语音</p>
+        <p className="settings-hint">
+          打开聊天里的「朗读」后，他的回复会逐句合成语音播放。ElevenLabs 音色最好，免费档每月 1 万字符；Edge 免费不限量，但接口不稳定。
+        </p>
+        <label className="field">
+          <span>语音服务</span>
+          <select
+            value={ttsProvider}
+            onChange={(e) => {
+              const next = e.target.value as TtsProvider
+              setTtsProvider(next)
+              setTtsVoice(next === 'elevenlabs' ? 'nPczCjzI2devNBz1zQrb' : 'zh-CN-YunxiNeural')
+            }}
+          >
+            <option value="elevenlabs">ElevenLabs</option>
+            <option value="edge">Edge TTS（免费）</option>
+          </select>
+        </label>
+
+        {ttsProvider === 'elevenlabs' ? (
+          <label className="field">
+            <span>音色</span>
+            <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
+              {(serverConfig?.ttsVoices ?? []).map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+              {ttsVoice && !(serverConfig?.ttsVoices ?? []).some((v) => v.id === ttsVoice) && (
+                <option value={ttsVoice}>{ttsVoice}（自定义）</option>
+              )}
+            </select>
+          </label>
+        ) : (
+          <label className="field">
+            <span>音色</span>
+            <input
+              value={ttsVoice}
+              onChange={(e) => setTtsVoice(e.target.value)}
+              placeholder="zh-CN-YunxiNeural"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </label>
+        )}
+
+        {ttsProvider === 'elevenlabs' && (
+          <label className="field">
+            <span>ElevenLabs API Key</span>
+            <input
+              type="password"
+              value={ttsApiKey}
+              onChange={(e) => setTtsApiKey(e.target.value)}
+              placeholder={
+                serverConfig?.hasTtsKey
+                  ? `已保存 ${serverConfig.ttsApiKeyMasked}，留空则不修改`
+                  : '尚未配置，粘贴你的 key'
+              }
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+          </label>
+        )}
+
+        <div className="settings-actions">
+          <button className="ghost-btn" onClick={() => void onPreviewVoice()} disabled={voiceBusy}>
+            {voiceBusy ? '合成中…' : '试听'}
+          </button>
+          <button className="primary-btn" onClick={() => void onSave()} disabled={status?.kind === 'busy'}>
+            保存语音设置
+          </button>
+        </div>
+        {voiceStatus && <p className={`config-status config-status-${voiceStatus.kind}`}>{voiceStatus.text}</p>}
+      </div>
+
       <div className="settings-group" hidden={activePage !== 'messages'}>
         <p className="settings-group-title">来信设置</p>
         <label className="field row">
@@ -915,6 +1067,28 @@ export function SettingsApp({ character, onCharacterChange, togetherSince, onTog
           {character.name}会在最短与最长间隔之间随机挑一个时间，隔 3-5 天给你写一封信，写的是这几天真实发生过的事（下过的棋、写下的东西、快到的日子）。刚聊完天他会先压着不写，等安静一阵再动笔。后端服务运行时才会生成；邮箱里也可以随时点「催一封」。
         </p>
         {mailStatus && <p className={`config-status config-status-${mailStatus.kind}`}>{mailStatus.text}</p>}
+      </div>
+
+      <div className="settings-group" hidden={activePage !== 'messages'}>
+        <p className="settings-group-title">天气</p>
+        <label className="field">
+          <span>城市</span>
+          <input
+            type="text"
+            placeholder="例如：上海"
+            value={weatherCity}
+            onChange={(e) => setWeatherCity(e.target.value)}
+          />
+        </label>
+        <button type="button" className="ghost-btn" disabled={weatherBusy} onClick={() => void onTestWeather()}>
+          {weatherBusy ? '查询中…' : '保存并查询天气'}
+        </button>
+        <p className="settings-hint">
+          填城市名即可，天气来自 Open-Meteo，免费、不需要 API key。留空表示不启用天气。
+        </p>
+        {weatherStatus && (
+          <p className={`config-status config-status-${weatherStatus.kind}`}>{weatherStatus.text}</p>
+        )}
       </div>
 
       <div className="settings-group" hidden={activePage !== 'conversation'}>

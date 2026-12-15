@@ -5,7 +5,8 @@
  * 定时跑会明显费电。结果在服务端缓存几秒，避免双开标签页重复 fork。
  *
  * 平台差异：
- *   macOS   osascript 问 Spotify / Apple Music（有 AppleScript 字典）
+ *   macOS   osascript 问 Spotify / Apple Music（有 AppleScript 字典）。
+ *           先 `is running` 预检，没在运行的播放器绝不 `tell application` —— 那会把它启动起来
  *   Windows PowerShell + WinRT 的 SMTC，一次覆盖所有注册了系统媒体控制的播放器
  *
  * 读不到（没装、没在放、没权限、超时）一律返回 null，由调用方回落到拟真层。
@@ -85,7 +86,21 @@ tell application "Music"
 end tell
 `
 
-async function probeMac(script: string, source: string): Promise<NowPlaying | null> {
+/**
+ * 应用是否已经在运行。
+ *
+ * 必须用 `application "X" is running` 这种形式：它只查进程，不会启动应用。
+ * 而 `tell application "X"` 的语义是「启动 X 并建立连接」—— 直接拿它探测，
+ * 会把没开的 Apple Music 拉起来，用户选了 Spotify 也照样弹窗。
+ */
+async function isAppRunning(app: string): Promise<boolean> {
+  const out = await run('osascript', ['-e', `application "${app}" is running`])
+  return out.trim().toLowerCase() === 'true'
+}
+
+async function probeMac(script: string, source: string, app: string): Promise<NowPlaying | null> {
+  // 没在运行就完全不碰它，避免为了「问一句」而把播放器启动起来
+  if (!(await isAppRunning(app))) return null
   const out = await run('osascript', ['-e', script])
   const lines = parseLines(out)
   if (!lines) return null
@@ -189,10 +204,10 @@ export function normalizeSource(input: unknown, platform = process.platform): No
 }
 
 async function probeMacAuto(): Promise<NowPlaying | null> {
-  // 两个都问一遍：谁在放就用谁。没装的播放器 osascript 会直接失败，很快返回。
+  // 两个都问一遍：谁在放就用谁。没在运行的播放器 probeMac 会直接跳过，不会被启动。
   const [spotify, music] = await Promise.all([
-    probeMac(SPOTIFY_SCRIPT, 'Spotify'),
-    probeMac(MUSIC_SCRIPT, 'Apple Music'),
+    probeMac(SPOTIFY_SCRIPT, 'Spotify', 'Spotify'),
+    probeMac(MUSIC_SCRIPT, 'Apple Music', 'Music'),
   ])
   if (spotify?.playing) return spotify
   if (music?.playing) return music
@@ -202,8 +217,8 @@ async function probeMacAuto(): Promise<NowPlaying | null> {
 async function probe(source: NowPlayingSource): Promise<NowPlaying | null> {
   try {
     if (process.platform === 'darwin') {
-      if (source === 'spotify') return await probeMac(SPOTIFY_SCRIPT, 'Spotify')
-      if (source === 'applemusic') return await probeMac(MUSIC_SCRIPT, 'Apple Music')
+      if (source === 'spotify') return await probeMac(SPOTIFY_SCRIPT, 'Spotify', 'Spotify')
+      if (source === 'applemusic') return await probeMac(MUSIC_SCRIPT, 'Apple Music', 'Music')
       return await probeMacAuto()
     }
     if (process.platform === 'win32') return await probeWindows()

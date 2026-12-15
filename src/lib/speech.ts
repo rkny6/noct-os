@@ -1,20 +1,83 @@
-/** 用浏览器自带语音合成，零依赖 */
+import { synthesizeSpeech } from './api'
+
+/**
+ * 语音播放队列。
+ *
+ * 一条回复会被切成几句，逐句合成、按顺序播，第一句合成完就开始出声，
+ * 不用等整段。新消息进来时清空队列（打断），和真人对话一样。
+ */
+let queue: string[] = []
+let playing = false
+let current: HTMLAudioElement | null = null
+let generation = 0
+
+function splitSentences(text: string): string[] {
+  const parts = text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[。！？!?…~～])/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  // 太短的碎片并到前一句，避免一句「嗯。」单独合成一次
+  const merged: string[] = []
+  for (const p of parts) {
+    if (merged.length && (p.length < 4 || merged[merged.length - 1].length < 4)) {
+      merged[merged.length - 1] += p
+    } else {
+      merged.push(p)
+    }
+  }
+  return merged.length ? merged : [text.trim()].filter(Boolean)
+}
+
+async function pump(gen: number) {
+  if (playing) return
+  playing = true
+  while (queue.length && gen === generation) {
+    const text = queue.shift()!
+    let url: string
+    try {
+      url = await synthesizeSpeech(text)
+    } catch {
+      // 合成失败就跳过这句，别让整条回复卡死
+      continue
+    }
+    if (gen !== generation) {
+      URL.revokeObjectURL(url)
+      break
+    }
+    await new Promise<void>((resolve) => {
+      const audio = new Audio(url)
+      current = audio
+      const finish = () => {
+        URL.revokeObjectURL(url)
+        if (current === audio) current = null
+        resolve()
+      }
+      audio.onended = finish
+      audio.onerror = finish
+      audio.play().catch(finish)
+    })
+  }
+  playing = false
+}
+
+/** 把一段文字排进播放队列。enabled 为 false 时什么都不做。 */
 export function speak(text: string, enabled: boolean) {
-  if (!enabled || typeof window === 'undefined' || !window.speechSynthesis) return
-  window.speechSynthesis.cancel()
-  const utter = new SpeechSynthesisUtterance(text)
-  utter.lang = 'zh-CN'
-  utter.rate = 1.05
-  utter.pitch = 1.15
-  const zh = window.speechSynthesis
-    .getVoices()
-    .find((v) => v.lang.startsWith('zh'))
-  if (zh) utter.voice = zh
-  window.speechSynthesis.speak(utter)
+  if (!enabled || typeof window === 'undefined') return
+  const clean = text.trim()
+  if (!clean) return
+  queue.push(...splitSentences(clean))
+  void pump(generation)
 }
 
 export function stopSpeaking() {
-  window.speechSynthesis?.cancel()
+  generation += 1
+  queue = []
+  if (current) {
+    current.pause()
+    current = null
+  }
+  playing = false
 }
 
 type SpeechRecognitionLike = {

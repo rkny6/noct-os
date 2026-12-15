@@ -53,3 +53,24 @@ test('readNowPlaying：切了来源不会拿到旧来源的缓存', async () => 
   const other = await np.readNowPlaying('applemusic', t0)
   assert.ok(other === null || typeof other.title === 'string')
 })
+
+test('macOS：没在运行的播放器不会被探测，也就不会被启动', async () => {
+  if (process.platform !== 'darwin') return
+  const { execFileSync } = await import('node:child_process')
+  const running = (app: string) =>
+    execFileSync('osascript', ['-e', `application "${app}" is running`], { encoding: 'utf8' }).trim() === 'true'
+
+  // 只验证「本来就没开」的那个：探测后必须还是没开。
+  // 已经开着的播放器不参与断言 —— 测试不该替用户关掉正在听的歌。
+  const targets = [
+    { app: 'Music', source: 'applemusic' as const },
+    { app: 'Spotify', source: 'spotify' as const },
+  ].filter((t) => !running(t.app))
+  if (!targets.length) return
+
+  np.resetNowPlayingCache()
+  for (const t of targets) {
+    await np.readNowPlaying(t.source)
+    assert.equal(running(t.app), false, `${t.app} 本来没开，探测后不该被启动`)
+  }
+})

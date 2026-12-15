@@ -2,14 +2,28 @@ import { useEffect, useState } from 'react'
 import { Window } from './Window'
 import { useClock, formatTime, formatDate, daysBetween } from '../lib/useClock'
 import type { OsState } from '../lib/types'
-import type { MailItem, MemoItem, MusicStatus, NowPlaying } from '../lib/api'
-import { getMusic, getNowPlaying, pickMusic, stopMusic } from '../lib/api'
+import type { MailItem, MemoItem, MusicStatus, NowPlaying, WeatherNow } from '../lib/api'
+import { getMusic, getNowPlaying, pickMusic, stopMusic, getWeather } from '../lib/api'
 import { onEvent } from '../lib/events'
 import { HeartOutlineIcon, MailIcon, WaveformIcon, AlbumDiscIcon } from './PixelArt'
 
 export function ClockWidget() {
   const now = useClock()
   const weekday = '星期' + '日一二三四五六'[now.getDay()]
+  const [weather, setWeather] = useState<WeatherNow | null>(null)
+
+  // 天气来自服务端（Open-Meteo，30 分钟缓存）。没填城市 / 请求失败就只显示日期，
+  // 不编一个温度出来。
+  useEffect(() => {
+    let alive = true
+    getWeather()
+      .then((r) => alive && setWeather(r.weather))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
   return (
     <Window
       icon={<ClockGlyph />}
@@ -20,7 +34,8 @@ export function ClockWidget() {
       <div className="card-clock">
         <div className="clock-time">{formatTime(now)}</div>
         <div className="clock-meta">
-          {formatDate(now)} · {weekday} · 18°C
+          {formatDate(now)} · {weekday}
+          {weather ? ` · ${Math.round(weather.temperature)}°C` : ''}
         </div>
       </div>
     </Window>

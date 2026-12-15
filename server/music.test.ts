@@ -101,6 +101,15 @@ test('pickForToday：同一天挑同一首，且当前有歌在放时不换', as
   assert.equal(again?.startedAt, first.startedAt)
 })
 
+test('pickForToday：有今日推荐时放推荐那首，而不是兜底曲目', async () => {
+  const m = await fresh('pick-rec')
+  const t0 = 1_700_000_000_000
+  const rec = await m.ensureRecommendation(t0)
+  const cur = m.pickForToday(t0 + 60_000).current
+  assert.equal(cur?.title, rec.title)
+  assert.equal(cur?.artist, rec.artist)
+})
+
 test('recentListenedText：按最近听的排序，带次数', async () => {
   const m = await fresh('recent')
   const t0 = 1_700_000_000_000

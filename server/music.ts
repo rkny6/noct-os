@@ -271,11 +271,15 @@ const FALLBACK: Track[] = [
 
 /**
  * 他主动点一首歌（首页「他的晚安歌单」用）。
- * 当前有歌在放就不换；否则按日期确定性挑一首，同一天同一首，不随机跳。
+ * 当前有歌在放就不换；否则优先放今天的推荐，没有推荐才按日期确定性挑兜底曲目。
  */
 export function pickForToday(now = Date.now()): MusicState {
   const s = getState()
   if (s.current && isPlaying(s.current, now)) return s
+  const rec = s.recommendation
+  if (rec) {
+    return play({ title: rec.title, artist: rec.artist, note: rec.note }, 'char', now)
+  }
   const day = Math.floor(now / 86_400_000)
   const track = FALLBACK[day % FALLBACK.length]
   return play(track, 'char', now)

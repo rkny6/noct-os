@@ -204,15 +204,30 @@ export interface PublicConfig {
   apiFormat: ApiFormat
   hasKey: boolean
   apiKeyMasked: string
+  /** 语音合成 provider：edge（免费）/ elevenlabs */
+  ttsProvider?: TtsProvider
+  ttsVoice?: string
+  hasTtsKey?: boolean
+  ttsApiKeyMasked?: string
+  /** 设置页下拉用的候选音色 */
+  ttsVoices?: Array<{ id: string; label: string }>
   /** 兜底轮询间隔（毫秒），0 = 不轮询，只靠 SSE */
   fallbackPollMs?: number
+  /** 天气城市；空字符串 = 天气没开 */
+  weatherCity?: string
 }
+
+export type TtsProvider = 'edge' | 'elevenlabs'
 
 export interface ConfigPatch {
   baseUrl?: string
   apiKey?: string
   model?: string
   apiFormat?: ApiFormat
+  ttsProvider?: TtsProvider
+  ttsVoice?: string
+  ttsApiKey?: string
+  weatherCity?: string
 }
 
 export function getConfig() {
@@ -225,6 +240,45 @@ export function saveConfig(patch: ConfigPatch) {
 
 export function testConfig(patch: ConfigPatch) {
   return post<{ ok: boolean; reply: string }>('/api/config/test', patch)
+}
+
+/** 天气（Open-Meteo，免费无 key）。城市没填时 weather 为 null */
+export interface WeatherNow {
+  place: { name: string; latitude: number; longitude: number; timezone: string; admin1?: string; country?: string }
+  temperature: number
+  apparent: number
+  code: number
+  text: string
+  high: number
+  low: number
+  precipitationChance: number | null
+  observedAt: string
+  fetchedAt: number
+}
+
+export function getWeather() {
+  return get<{ city: string; weather: WeatherNow | null; error?: string }>('/api/weather')
+}
+
+/** 让服务端把一段文字念成 mp3，返回可直接播放的 blob URL */
+export async function synthesizeSpeech(text: string): Promise<string> {
+  const res = await fetch(`${BASE}/api/tts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+  if (!res.ok) {
+    const raw = await res.text().catch(() => '')
+    let message = `语音合成失败 ${res.status}`
+    try {
+      const parsed = JSON.parse(raw) as { error?: string }
+      if (parsed.error) message = parsed.error
+    } catch {
+      // 不是 JSON，用默认文案
+    }
+    throw new ApiError(message, res.status)
+  }
+  return URL.createObjectURL(await res.blob())
 }
 
 /** 他写来的信（存在服务端，页面关着也会按时生成） */

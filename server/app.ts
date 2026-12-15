@@ -7,6 +7,7 @@ import { broadcast, subscribeEvents } from './notify.ts'
 import type { EventPayload } from './notify.ts'
 import { testConnection, LlmError, llmDebugLog, llmQueueStats } from './llm.ts'
 import { publicConfig, saveRuntime, currentConfig } from './settings.ts'
+import { synthesize, TtsError } from './tts.ts'
 import {
   listMails,
   markRead,
@@ -31,6 +32,7 @@ import {
 } from './reading.ts'
 import { peekInbox, scanInbox } from './book-inbox.ts'
 import { getTodayMemo } from './memo.ts'
+import { getWeather, WeatherError } from './weather.ts'
 import {
   musicStatus,
   pickForToday,
@@ -317,6 +319,10 @@ interface ConfigPayload {
   apiKey?: string
   model?: string
   apiFormat?: string
+  ttsProvider?: string
+  ttsVoice?: string
+  ttsApiKey?: string
+  weatherCity?: string
 }
 
 async function handleSaveConfig(req: IncomingMessage, res: ServerResponse) {
@@ -324,8 +330,37 @@ async function handleSaveConfig(req: IncomingMessage, res: ServerResponse) {
   saveRuntime({
     ...payload,
     apiFormat: payload.apiFormat ? readApiFormat(payload.apiFormat) : undefined,
+    ttsProvider: payload.ttsProvider === 'elevenlabs' ? 'elevenlabs' : payload.ttsProvider === 'edge' ? 'edge' : undefined,
   })
   json(res, 200, publicConfig())
+}
+
+/** 把一段文字念成 mp3。前端拿到 blob 直接播，key 不出服务端。 */
+async function handleTts(req: IncomingMessage, res: ServerResponse) {
+  const payload = parse<{ text?: string }>(await readBody(req))
+  const text = payload.text?.trim()
+  if (!text) {
+    json(res, 400, { error: '没有要念的文字' })
+    return
+  }
+  const c = currentConfig()
+  try {
+    const audio = await synthesize({
+      text,
+      config: { provider: c.ttsProvider, voice: c.ttsVoice },
+      apiKey: c.ttsApiKey,
+    })
+    cors(res)
+    res.writeHead(200, {
+      'Content-Type': 'audio/mpeg',
+      'Content-Length': String(audio.length),
+      'Cache-Control': 'no-store',
+    })
+    res.end(audio)
+  } catch (err) {
+    const status = err instanceof TtsError ? err.status : 502
+    json(res, status, { error: err instanceof Error ? err.message : '语音合成失败' })
+  }
 }
 
 async function handleTestConfig(req: IncomingMessage, res: ServerResponse) {
@@ -555,6 +590,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
+  // 天气：城市来自设置页，留空时返回 weather: null（不是错误）
+  if (req.method === 'GET' && url === '/api/weather') {
+    const city = currentConfig().weatherCity
+    try {
+      json(res, 200, { city, weather: await getWeather(city) })
+    } catch (e) {
+      if (e instanceof WeatherError) {
+        json(res, e.status, { city, weather: null, error: e.message })
+        return
+      }
+      throw e
+    }
+    return
+  }
+
     try {
       if (req.method === 'POST' && url === '/api/chat') {
         await handleChat(req, res)
@@ -586,6 +636,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
       }
       if (req.method === 'POST' && url === '/api/config/test') {
         await handleTestConfig(req, res)
+        return
+      }
+      if (req.method === 'POST' && url === '/api/tts') {
+        await handleTts(req, res)
         return
       }
 
